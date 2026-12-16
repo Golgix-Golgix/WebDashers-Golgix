@@ -1,3 +1,36 @@
+
+name: Deploy Web Dashers to GitHub Pages
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-dashers-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Download and prepare Web Dashers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download the ZIP from the published release
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_RELEASE_TAG: ${{ github.event.release.tag_name }}
+          ASSET_NAME: Web-Dashers-Golgix.zip
+        shell: bash
+        run: |
           set -euo pipefail
 
           RELEASE_TAG="${EVENT_RELEASE_TAG:-}"
@@ -25,9 +58,10 @@
 
           ZIP_PATH="${RUNNER_TEMP}/${ASSET_NAME}"
           test -s "${ZIP_PATH}"
+
+          echo "Checking ZIP integrity..."
           unzip -tq "${ZIP_PATH}"
 
-          echo "release_tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
           echo "zip_path=${ZIP_PATH}" >> "${GITHUB_OUTPUT}"
 
       - name: Extract and validate the website
@@ -39,6 +73,8 @@
 
           SOURCE_DIR="${RUNNER_TEMP}/web-dashers-source"
           PUBLIC_DIR="${GITHUB_WORKSPACE}/public"
+
+          rm -rf "${SOURCE_DIR}" "${PUBLIC_DIR}"
           mkdir -p "${SOURCE_DIR}" "${PUBLIC_DIR}"
 
           # Reject absolute paths and parent-directory traversal in the ZIP.
@@ -71,6 +107,7 @@
           test -f "${PUBLIC_DIR}/index.html"
           test -f "${PUBLIC_DIR}/assets/style.css"
           test -f "${PUBLIC_DIR}/.nojekyll"
+
           echo "Web Dashers website prepared successfully."
 
       - name: Configure GitHub Pages
