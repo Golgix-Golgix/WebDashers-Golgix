@@ -1,232 +1,107 @@
 
-name: Deploy Web Dashers Offline to GitHub Pages
+          RELEASE_TAG="${EVENT_RELEASE_TAG}"
 
-on:
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/deploy-pages.yml'
+          # When started manually, use the latest published release.
+          if [[ -z "${RELEASE_TAG}" ]]; then
+            RELEASE_TAG="$(gh release list \
+              --repo "${REPOSITORY}" \
+              --limit 1 \
+              --exclude-drafts \
+              --exclude-pre-releases \
+              --json tagName \
+              --jq '.[0].tagName')"
+          fi
 
-  release:
-    types:
-      - published
+          if [[ -z "${RELEASE_TAG}" || "${RELEASE_TAG}" == "null" ]]; then
+            echo "No published release was found."
+            exit 1
+          fi
 
-  workflow_dispatch:
+          echo "Downloading ${ASSET_NAME} from release ${RELEASE_TAG}..."
+          gh release download "${RELEASE_TAG}" \
+            --repo "${REPOSITORY}" \
+            --pattern "${ASSET_NAME}" \
+            --dir "${RUNNER_TEMP}"
 
-permissions:
-  contents: read
+          ZIP_PATH="${RUNNER_TEMP}/${ASSET_NAME}"
+          test -s "${ZIP_PATH}"
 
-# Evita collisioni con altri workflow che utilizzano
-# il gruppo github-pages e non annulla i deploy in corso.
-concurrency:
-  group: webdashers-offline-pages
-  cancel-in-progress: false
+          echo "Checking ZIP integrity..."
+          unzip -tq "${ZIP_PATH}"
 
-jobs:
+          echo "release_tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "zip_path=${ZIP_PATH}" >> "${GITHUB_OUTPUT}"
 
-  # ==========================================
-  # BUILD: SCARICA E VERIFICA IL PACCHETTO
-  # ==========================================
-
-  build:
-    name: Build and upload Web Dashers
-    runs-on: ubuntu-latest
-
-    permissions:
-      contents: read
-
-    steps:
-
-      - name: Download and verify Web Dashers v3
+      - name: Extract and validate the website
         env:
-          REPOSITORY: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || 'offline-2026-11-25-v3' }}
-
+          ZIP_PATH: ${{ steps.package.outputs.zip_path }}
         run: |
           set -euo pipefail
 
-          ZIP_PATH="${RUNNER_TEMP}/WebDashers_Offline_Updated.zip"
-          EXTRACT_DIR="${RUNNER_TEMP}/extracted"
+          SOURCE_DIR="${RUNNER_TEMP}/web-dashers-source"
           PUBLIC_DIR="${GITHUB_WORKSPACE}/public"
+          mkdir -p "${SOURCE_DIR}" "${PUBLIC_DIR}"
 
-          ASSET_URL="https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}/WebDashers_Offline_Updated.zip"
-
-          echo "Downloading release: ${RELEASE_TAG}"
-
-          curl --fail --location --retry 4 --retry-delay 2 \
-            --output "${ZIP_PATH}" "${ASSET_URL}"
-
-          echo "Checking ZIP SHA-256..."
-
-          echo "fffa63e089afccb640629c1bcbd5bb8cad87ef7c2ba7148ce54ce0dc6d210359  ${ZIP_PATH}" \
-            | sha256sum --check
-
-          mkdir -p "${EXTRACT_DIR}" "${PUBLIC_DIR}"
-
-          echo "Extracting package..."
-
-          unzip -q "${ZIP_PATH}" -d "${EXTRACT_DIR}"
-
-          SOURCE_DIR="${EXTRACT_DIR}/workdashers"
-
-          # Verify required files
-          test -f "${SOURCE_DIR}/index.html"
-          test -f "${SOURCE_DIR}/service-worker.js"
-          test -f "${SOURCE_DIR}/offline-assets.json"
-          test -f "${SOURCE_DIR}/offline-check.html"
-          test -f "${SOURCE_DIR}/assets/levels/22.txt"
-
-          echo "Checking offline version..."
-
-          grep -Fq '2026-11-25-1' \
-            "${SOURCE_DIR}/service-worker.js"
-
-          grep -Fq '"version": "2026-11-25.1"' \
-            "${SOURCE_DIR}/offline-assets.json"
-
-          cd "${SOURCE_DIR}"
-
-          echo "Running package validation..."
-
+          # Safe extraction: reject absolute paths and ../ traversal entries.
           python3 - <<'PY'
-          import base64
-          import gzip
-          import json
-          import re
-          from pathlib import Path
+          import os
+          import zipfile
+          from pathlib import Path, PurePosixPath
 
-          root = Path('.')
+          archive = Path(os.environ["ZIP_PATH"])
+          destination = Path(os.environ["RUNNER_TEMP"]) / "web-dashers-source"
+          root = destination.resolve()
 
-          # Check offline manifest
-          manifest = json.loads(
-              (root / 'offline-assets.json').read_text(
-                  encoding='utf-8'
-              )
-          )
+          with zipfile.ZipFile(archive) as zf:
+              for item in zf.infolist():
+                  name = item.filename
+                  member = PurePosixPath(name)
+                  if member.is_absolute() or ".." in member.parts:
+                      raise SystemExit(f"Unsafe ZIP path: {name}")
+                  target = (destination / Path(*member.parts)).resolve()
+                  if target != root and root not in target.parents:
+                      raise SystemExit(f"ZIP path escapes destination: {name}")
+                  zf.extract(item, destination)
 
-          assert manifest['version'] == '2026-11-25.1'
-
-          files = manifest['files']
-
-          assert len(files) == 365, (
-              f"Expected 365 offline files, found {len(files)}"
-          )
-
-          assert len(set(files)) == 365, (
-              "Duplicate paths detected in offline manifest"
-          )
-
-          missing = [
-              path for path in files
-              if not (root / path).is_file()
+          required = [
+              "index.html",
+              "assets/favicon.ico",
+              "assets/style.css",
+              "proxy/vercel/api/gd.js",
+              "proxy/vercel/api/audio.js",
+              "wd_branding/wordmark/wordmark_1080.png",
           ]
+          missing = [name for name in required if not (destination / name).is_file()]
+          if missing:
+              raise SystemExit("ZIP is missing required website files: " + ", ".join(missing))
 
-          assert not missing, (
-              f"Missing offline files: {missing[:10]}"
-          )
-
-          # Decode and verify the Dash level
-          raw = (
-              (root / 'assets/levels/22.txt')
-              .read_text(encoding='utf-8')
-              .rstrip('\0')
-              .strip()
-          )
-
-          raw += '=' * ((4 - len(raw) % 4) % 4)
-
-          decoded = gzip.decompress(
-              base64.urlsafe_b64decode(raw)
-          ).decode('utf-8')
-
-          objects = [
-              obj
-              for obj in decoded.split(';')[1:]
-              if obj
-          ]
-
-          assert len(objects) == 18329, (
-              f"Unexpected Dash object count: {len(objects)}"
-          )
-
-          # Check trigger catalog
-          trigger = (
-              root / 'assets/scripts/core/triggers-v22.js'
-          ).read_text(encoding='utf-8')
-
-          ids = re.findall(
-              r'^\s+(\d+): \{ name:',
-              trigger,
-              re.M
-          )
-
-          assert len(ids) == 92, (
-              f"Expected 92 trigger IDs, found {len(ids)}"
-          )
-
-          handlers = re.findall(
-              r'implemented: true',
-              trigger
-          )
-
-          assert len(handlers) == 2, (
-              f"Expected 2 implemented handlers, found {len(handlers)}"
-          )
-
-          print("PACKAGE VALIDATION PASSED")
-          print("Dash objects:", len(objects))
-          print("Trigger IDs:", len(ids))
-          print("Implemented handlers:", len(handlers))
-          print("Offline files:", len(files))
+          print("ZIP structure validated.")
           PY
 
-          echo "Preparing GitHub Pages directory..."
-
           cp -a "${SOURCE_DIR}/." "${PUBLIC_DIR}/"
-
-          # Preserve the no-Jekyll marker in the Pages artifact
           touch "${PUBLIC_DIR}/.nojekyll"
 
-          # Final output checks
           test -f "${PUBLIC_DIR}/index.html"
-          test -f "${PUBLIC_DIR}/offline-check.html"
-          test -f "${PUBLIC_DIR}/service-worker.js"
+          test -f "${PUBLIC_DIR}/assets/style.css"
           test -f "${PUBLIC_DIR}/.nojekyll"
 
-          echo "Web Dashers build successfully verified."
-
-      # ======================================
-      # CONFIGURE GITHUB PAGES
-      # ======================================
+          echo "Web Dashers website prepared successfully."
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
 
-      # ======================================
-      # UPLOAD VERIFIED ARTIFACT
-      # ======================================
-
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v5
-
         with:
           name: github-pages
           path: public
           retention-days: 1
           include-hidden-files: true
 
-  # ==========================================
-  # DEPLOY: PUBBLICA IL SITO
-  # ==========================================
-
   deploy:
-    name: Deploy verified artifact
-
+    name: Publish Web Dashers
     needs: build
-
     runs-on: ubuntu-latest
-
     permissions:
       pages: write
       id-token: write
@@ -236,7 +111,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
