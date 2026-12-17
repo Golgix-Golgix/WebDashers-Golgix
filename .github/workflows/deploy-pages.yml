@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pages: read
 
     steps:
       - name: Download the ZIP from the published release
@@ -34,7 +35,6 @@ jobs:
           set -euo pipefail
 
           RELEASE_TAG="${EVENT_RELEASE_TAG:-}"
-
           if [[ -z "${RELEASE_TAG}" ]]; then
             RELEASE_TAG="$(gh release list \
               --repo "${REPOSITORY}" \
@@ -58,10 +58,8 @@ jobs:
 
           ZIP_PATH="${RUNNER_TEMP}/${ASSET_NAME}"
           test -s "${ZIP_PATH}"
-
           echo "Checking ZIP integrity..."
           unzip -tq "${ZIP_PATH}"
-
           echo "zip_path=${ZIP_PATH}" >> "${GITHUB_OUTPUT}"
 
       - name: Extract and validate the website
@@ -73,41 +71,71 @@ jobs:
 
           SOURCE_DIR="${RUNNER_TEMP}/web-dashers-source"
           PUBLIC_DIR="${GITHUB_WORKSPACE}/public"
-
           rm -rf "${SOURCE_DIR}" "${PUBLIC_DIR}"
           mkdir -p "${SOURCE_DIR}" "${PUBLIC_DIR}"
 
-          # Reject absolute paths and parent-directory traversal in the ZIP.
-          if unzip -Z -1 "${ZIP_PATH}" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-            echo "The ZIP contains an unsafe path."
-            exit 1
-          fi
+          python3 - <<'PY'
+          import os
+          import stat
+          import zipfile
+          from pathlib import Path, PurePosixPath
 
-          unzip -q "${ZIP_PATH}" -d "${SOURCE_DIR}"
-
-          REQUIRED_FILES=(
-            "index.html"
-            "assets/favicon.ico"
-            "assets/style.css"
-            "proxy/vercel/api/gd.js"
-            "proxy/vercel/api/audio.js"
-            "wd_branding/wordmark/wordmark_1080.png"
+          archive = Path(os.environ["ZIP_PATH"])
+          destination = Path(os.environ["RUNNER_TEMP"]) / "web-dashers-source"
+          root = destination.resolve()
+          required = (
+              "index.html",
+              "assets/favicon.ico",
+              "assets/style.css",
+              "assets/scripts/core/platformer-scene.js",
+              "proxy/vercel/api/gd.js",
+              "proxy/vercel/api/audio.js",
+              "wd_branding/wordmark/wordmark_1080.png",
           )
 
-          for file in "${REQUIRED_FILES[@]}"; do
-            if [[ ! -f "${SOURCE_DIR}/${file}" ]]; then
-              echo "ZIP is missing required website file: ${file}"
-              exit 1
-            fi
-          done
+          with zipfile.ZipFile(archive) as zf:
+              infos = zf.infolist()
+              if not infos or len(infos) > 50000:
+                  raise SystemExit("The ZIP is empty or contains too many entries.")
+              total_size = sum(info.file_size for info in infos)
+              if total_size > 1_000_000_000:
+                  raise SystemExit("The uncompressed website is unexpectedly large.")
+
+              seen = set()
+              for info in infos:
+                  name = info.filename
+                  if "\\" in name:
+                      raise SystemExit(f"Unsafe ZIP path separator: {name}")
+                  member = PurePosixPath(name)
+                  if member.is_absolute() or ".." in member.parts or not member.parts:
+                      raise SystemExit(f"Unsafe ZIP path: {name}")
+                  if name in seen:
+                      raise SystemExit(f"Duplicate ZIP entry: {name}")
+                  seen.add(name)
+                  unix_mode = info.external_attr >> 16
+                  if stat.S_ISLNK(unix_mode):
+                      raise SystemExit(f"Symbolic links are not allowed in the website ZIP: {name}")
+                  target = (destination / Path(*member.parts)).resolve()
+                  if target != root and root not in target.parents:
+                      raise SystemExit(f"ZIP path escapes destination: {name}")
+
+              zf.extractall(destination)
+
+          missing = [name for name in required if not (destination / name).is_file()]
+          if missing:
+              raise SystemExit("ZIP is missing required website files: " + ", ".join(missing))
+
+          index_text = (destination / "index.html").read_text(encoding="utf-8", errors="replace")
+          if "platformer-scene.js?v=3" not in index_text:
+              raise SystemExit("The Platformer script cache version is missing or outdated.")
+          print(f"Validated {len(seen)} ZIP entries ({total_size} uncompressed bytes).")
+          PY
 
           cp -a "${SOURCE_DIR}/." "${PUBLIC_DIR}/"
           touch "${PUBLIC_DIR}/.nojekyll"
-
           test -f "${PUBLIC_DIR}/index.html"
           test -f "${PUBLIC_DIR}/assets/style.css"
           test -f "${PUBLIC_DIR}/.nojekyll"
-
           echo "Web Dashers website prepared successfully."
 
       - name: Configure GitHub Pages
