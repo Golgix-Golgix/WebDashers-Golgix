@@ -75,6 +75,7 @@ jobs:
           mkdir -p "${SOURCE_DIR}" "${PUBLIC_DIR}"
 
           python3 - <<'PY'
+          import json
           import os
           import stat
           import zipfile
@@ -88,6 +89,14 @@ jobs:
               "assets/favicon.ico",
               "assets/style.css",
               "assets/scripts/core/platformer-scene.js",
+              "assets/scripts/core/ui-scene.js",
+              "assets/scripts/core/game-scene.js",
+              "assets/ui-graphics/sheets/GJ_GameSheet02.json",
+              "assets/ui-graphics/sheets/GJ_GameSheet02.png",
+              "assets/ui-graphics/sheets/GJ_GameSheet03.json",
+              "assets/ui-graphics/sheets/GJ_GameSheet03.png",
+              "assets/ui-graphics/sheets/GJ_GameSheet04.json",
+              "assets/ui-graphics/sheets/GJ_GameSheet04.png",
               "proxy/vercel/api/gd.js",
               "proxy/vercel/api/audio.js",
               "wd_branding/wordmark/wordmark_1080.png",
@@ -114,7 +123,7 @@ jobs:
                   seen.add(name)
                   unix_mode = info.external_attr >> 16
                   if stat.S_ISLNK(unix_mode):
-                      raise SystemExit(f"Symbolic links are not allowed in the website ZIP: {name}")
+                      raise SystemExit(f"Symbolic links are not allowed: {name}")
                   target = (destination / Path(*member.parts)).resolve()
                   if target != root and root not in target.parents:
                       raise SystemExit(f"ZIP path escapes destination: {name}")
@@ -126,8 +135,42 @@ jobs:
               raise SystemExit("ZIP is missing required website files: " + ", ".join(missing))
 
           index_text = (destination / "index.html").read_text(encoding="utf-8", errors="replace")
-          if "platformer-scene.js?v=3" not in index_text:
+          if "platformer-scene.js?v=4" not in index_text:
               raise SystemExit("The Platformer script cache version is missing or outdated.")
+
+          ui_text = (destination / "assets/scripts/core/ui-scene.js").read_text(encoding="utf-8", errors="replace")
+          platform_text = (destination / "assets/scripts/core/platformer-scene.js").read_text(encoding="utf-8", errors="replace")
+
+          if "_towerModeButton" in ui_text:
+              raise SystemExit("The obsolete Tower button is still present on the main menu.")
+          if 'this.scene.start("TowerScene", { screen: "island" })' not in ui_text:
+              raise SystemExit("The Tower portal does not open the island screen.")
+          if "const pageCount = visibleLevels.length + 2" not in ui_text:
+              raise SystemExit("The Tower page is not inserted before the Coming Soon page.")
+          if "theTowerDoor_001.png" not in ui_text or "theTowerLabel_001.png" not in ui_text:
+              raise SystemExit("The level selector is missing the Tower portal graphics.")
+
+          for level_id in ("tower", "sewers", "cellar", "secret-hollow"):
+              if f'id: "{level_id}"' not in platform_text:
+                  raise SystemExit(f"The Tower campaign is missing level {level_id}.")
+
+          atlas_checks = {
+              "assets/ui-graphics/sheets/GJ_GameSheet02.json": ("checkpoint_01_001.png", "checkpoint_01_glow_001.png"),
+              "assets/ui-graphics/sheets/GJ_GameSheet03.json": ("moon_small01_001.png",),
+              "assets/ui-graphics/sheets/GJ_GameSheet04.json": ("theTowerDoor_001.png", "theTowerLabel_001.png"),
+          }
+
+          for atlas_path, frame_names in atlas_checks.items():
+              atlas = json.loads((destination / atlas_path).read_text(encoding="utf-8"))
+              frames = atlas.get("frames", {})
+              if isinstance(frames, dict):
+                  available = set(frames)
+              else:
+                  available = {frame.get("filename") for frame in frames}
+              missing_frames = [name for name in frame_names if name not in available]
+              if missing_frames:
+                  raise SystemExit(f"Atlas {atlas_path} is missing frames: {', '.join(missing_frames)}")
+
           print(f"Validated {len(seen)} ZIP entries ({total_size} uncompressed bytes).")
           PY
 
