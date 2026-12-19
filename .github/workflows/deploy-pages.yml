@@ -143,11 +143,15 @@ jobs:
 
           ui_text = (destination / "assets/scripts/core/ui-scene.js").read_text(encoding="utf-8", errors="replace")
           platform_text = (destination / "assets/scripts/core/platformer-scene.js").read_text(encoding="utf-8", errors="replace")
+          loading_text = (destination / "assets/scripts/core/loading-screen.js").read_text(encoding="utf-8", errors="replace")
 
           if "_moveTowards(current, target, maxDelta)" not in platform_text:
-              raise SystemExit("The Phaser 3.90 movement compatibility fix is missing.")
+              raise SystemExit("The Phaser movement compatibility helper is missing.")
           if re.search(r"Phaser\.Math\.MoveTowards\s*\(", platform_text):
               raise SystemExit("Unsupported Phaser.Math.MoveTowards call remains in Platformer.")
+          if 'this.load.atlas("SecretSheet", "assets/ui-graphics/sheets/SecretSheet.png", "assets/ui-graphics/sheets/SecretSheet.json")' not in loading_text:
+              raise SystemExit("The Tower door and torch atlas is not loaded by the game.")
+
           if "_towerModeButton" in ui_text:
               raise SystemExit("The obsolete Tower button is still present on the main menu.")
           if 'this.scene.start("TowerScene", { screen: "island" })' not in ui_text:
@@ -162,22 +166,10 @@ jobs:
                   raise SystemExit(f"The Tower campaign is missing level {level_id}.")
 
           atlas_checks = {
-              "assets/ui-graphics/sheets/SecretSheet.json": (
-                  "secretDoor_closed_001.png",
-                  "secretDoor_open_001.png",
-                  "dungeonTorch_001.png",
-              ),
-              "assets/ui-graphics/sheets/GJ_GameSheet02.json": (
-                  "checkpoint_01_001.png",
-                  "checkpoint_01_glow_001.png",
-              ),
-              "assets/ui-graphics/sheets/GJ_GameSheet03.json": (
-                  "moon_small01_001.png",
-              ),
-              "assets/ui-graphics/sheets/GJ_GameSheet04.json": (
-                  "theTowerDoor_001.png",
-                  "theTowerLabel_001.png",
-              ),
+              "assets/ui-graphics/sheets/SecretSheet.json": ("secretDoor_closed_001.png", "secretDoor_open_001.png", "dungeonTorch_001.png"),
+              "assets/ui-graphics/sheets/GJ_GameSheet02.json": ("checkpoint_01_001.png", "checkpoint_01_glow_001.png"),
+              "assets/ui-graphics/sheets/GJ_GameSheet03.json": ("moon_small01_001.png",),
+              "assets/ui-graphics/sheets/GJ_GameSheet04.json": ("theTowerDoor_001.png", "theTowerLabel_001.png"),
           }
 
           for atlas_path, frame_names in atlas_checks.items():
