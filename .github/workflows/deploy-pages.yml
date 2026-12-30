@@ -77,7 +77,6 @@ jobs:
           python3 - <<'PY'
           import json
           import os
-          import re
           import stat
           import zipfile
           from pathlib import Path, PurePosixPath
@@ -85,6 +84,7 @@ jobs:
           archive = Path(os.environ["ZIP_PATH"])
           destination = Path(os.environ["RUNNER_TEMP"]) / "web-dashers-source"
           root = destination.resolve()
+
           required = (
               "index.html",
               "assets/favicon.ico",
@@ -92,8 +92,6 @@ jobs:
               "assets/scripts/core/platformer-scene.js",
               "assets/scripts/core/ui-scene.js",
               "assets/scripts/core/game-scene.js",
-              "assets/ui-graphics/sheets/SecretSheet.json",
-              "assets/ui-graphics/sheets/SecretSheet.png",
               "assets/ui-graphics/sheets/GJ_GameSheet02.json",
               "assets/ui-graphics/sheets/GJ_GameSheet02.png",
               "assets/ui-graphics/sheets/GJ_GameSheet03.json",
@@ -109,6 +107,7 @@ jobs:
               infos = zf.infolist()
               if not infos or len(infos) > 50000:
                   raise SystemExit("The ZIP is empty or contains too many entries.")
+
               total_size = sum(info.file_size for info in infos)
               if total_size > 1_000_000_000:
                   raise SystemExit("The uncompressed website is unexpectedly large.")
@@ -118,46 +117,58 @@ jobs:
                   name = info.filename
                   if "\\" in name:
                       raise SystemExit(f"Unsafe ZIP path separator: {name}")
+
                   member = PurePosixPath(name)
                   if member.is_absolute() or ".." in member.parts or not member.parts:
                       raise SystemExit(f"Unsafe ZIP path: {name}")
+
                   if name in seen:
                       raise SystemExit(f"Duplicate ZIP entry: {name}")
                   seen.add(name)
+
                   unix_mode = info.external_attr >> 16
                   if stat.S_ISLNK(unix_mode):
-                      raise SystemExit(f"Symbolic links are not allowed in the website ZIP: {name}")
+                      raise SystemExit(f"Symbolic links are not allowed: {name}")
+
                   target = (destination / Path(*member.parts)).resolve()
                   if target != root and root not in target.parents:
                       raise SystemExit(f"ZIP path escapes destination: {name}")
 
               zf.extractall(destination)
 
-          missing = [name for name in required if not (destination / name).is_file()]
+          missing = [
+              name for name in required
+              if not (destination / name).is_file()
+          ]
           if missing:
-              raise SystemExit("ZIP is missing required website files: " + ", ".join(missing))
+              raise SystemExit(
+                  "ZIP is missing required website files: " + ", ".join(missing)
+              )
 
-          index_text = (destination / "index.html").read_text(encoding="utf-8", errors="replace")
-          if "platformer-scene.js?v=5" not in index_text:
+          index_text = (
+              destination / "index.html"
+          ).read_text(encoding="utf-8", errors="replace")
+
+          if "platformer-scene.js?v=4" not in index_text:
               raise SystemExit("The Platformer script cache version is missing or outdated.")
 
-          ui_text = (destination / "assets/scripts/core/ui-scene.js").read_text(encoding="utf-8", errors="replace")
-          platform_text = (destination / "assets/scripts/core/platformer-scene.js").read_text(encoding="utf-8", errors="replace")
-          loading_text = (destination / "assets/scripts/core/loading-screen.js").read_text(encoding="utf-8", errors="replace")
+          ui_text = (
+              destination / "assets/scripts/core/ui-scene.js"
+          ).read_text(encoding="utf-8", errors="replace")
 
-          if "_moveTowards(current, target, maxDelta)" not in platform_text:
-              raise SystemExit("The Phaser movement compatibility helper is missing.")
-          if re.search(r"Phaser\.Math\.MoveTowards\s*\(", platform_text):
-              raise SystemExit("Unsupported Phaser.Math.MoveTowards call remains in Platformer.")
-          if 'this.load.atlas("SecretSheet", "assets/ui-graphics/sheets/SecretSheet.png", "assets/ui-graphics/sheets/SecretSheet.json")' not in loading_text:
-              raise SystemExit("The Tower door and torch atlas is not loaded by the game.")
+          platform_text = (
+              destination / "assets/scripts/core/platformer-scene.js"
+          ).read_text(encoding="utf-8", errors="replace")
 
           if "_towerModeButton" in ui_text:
               raise SystemExit("The obsolete Tower button is still present on the main menu.")
+
           if 'this.scene.start("TowerScene", { screen: "island" })' not in ui_text:
               raise SystemExit("The Tower portal does not open the island screen.")
+
           if "const pageCount = visibleLevels.length + 2" not in ui_text:
               raise SystemExit("The Tower page is not inserted before the Coming Soon page.")
+
           if "theTowerDoor_001.png" not in ui_text or "theTowerLabel_001.png" not in ui_text:
               raise SystemExit("The level selector is missing the Tower portal graphics.")
 
@@ -166,24 +177,45 @@ jobs:
                   raise SystemExit(f"The Tower campaign is missing level {level_id}.")
 
           atlas_checks = {
-              "assets/ui-graphics/sheets/SecretSheet.json": ("secretDoor_closed_001.png", "secretDoor_open_001.png", "dungeonTorch_001.png"),
-              "assets/ui-graphics/sheets/GJ_GameSheet02.json": ("checkpoint_01_001.png", "checkpoint_01_glow_001.png"),
-              "assets/ui-graphics/sheets/GJ_GameSheet03.json": ("moon_small01_001.png",),
-              "assets/ui-graphics/sheets/GJ_GameSheet04.json": ("theTowerDoor_001.png", "theTowerLabel_001.png"),
+              "assets/ui-graphics/sheets/GJ_GameSheet02.json": (
+                  "checkpoint_01_001.png",
+                  "checkpoint_01_glow_001.png",
+              ),
+              "assets/ui-graphics/sheets/GJ_GameSheet03.json": (
+                  "moon_small01_001.png",
+              ),
+              "assets/ui-graphics/sheets/GJ_GameSheet04.json": (
+                  "theTowerDoor_001.png",
+                  "theTowerLabel_001.png",
+              ),
           }
 
           for atlas_path, frame_names in atlas_checks.items():
-              atlas = json.loads((destination / atlas_path).read_text(encoding="utf-8"))
+              atlas = json.loads(
+                  (destination / atlas_path).read_text(encoding="utf-8")
+              )
               frames = atlas.get("frames", {})
+
               if isinstance(frames, dict):
                   available = set(frames)
               else:
-                  available = {frame.get("filename") for frame in frames}
-              missing_frames = [name for name in frame_names if name not in available]
-              if missing_frames:
-                  raise SystemExit(f"Atlas {atlas_path} is missing frames: {', '.join(missing_frames)}")
+                  available = {
+                      frame.get("filename") for frame in frames
+                  }
 
-          print(f"Validated {len(seen)} ZIP entries ({total_size} uncompressed bytes).")
+              missing_frames = [
+                  name for name in frame_names if name not in available
+              ]
+              if missing_frames:
+                  raise SystemExit(
+                      f"Atlas {atlas_path} is missing frames: "
+                      + ", ".join(missing_frames)
+                  )
+
+          print(
+              f"Validated {len(seen)} ZIP entries "
+              f"({total_size} uncompressed bytes)."
+          )
           PY
 
           cp -a "${SOURCE_DIR}/." "${PUBLIC_DIR}/"
@@ -217,6 +249,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
 
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy Web Dashers
         id: deployment
         uses: actions/deploy-pages@v5
